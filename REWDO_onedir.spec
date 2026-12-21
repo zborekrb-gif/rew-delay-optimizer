@@ -1,5 +1,5 @@
 # -*- mode: python ; coding: utf-8 -*-
-# REWDO v20.32 — trzy zadania / aplikacja okienkowa
+# REWDO 20.36-dev5 — plan sesji / aplikacja okienkowa
 #
 # One executable:
 #   REWDO_GUI.exe                  -> GUI
@@ -11,6 +11,9 @@ from PyInstaller.utils.hooks import collect_data_files
 
 datas = []
 for name in [
+    "INSTRUKCJA_v20_36_dev5.md",
+    "INSTRUKCJA_v20_36_dev4.md",
+    "INSTRUKCJA_v20_36_dev3.md",
     "INSTRUKCJA_v20_34_dev2.md",
     "INSTRUKCJA_v20_34_dev1.md",
     "BUILD_IDENTITY.json",
@@ -27,9 +30,11 @@ except Exception:
     pass
 
 hiddenimports = [
+    "rew_theme", "rew_presentation", "rew_session_plan", "rew_plan_gui", "rew_plan_store", "rew_plan_profiles", "rew_paths", "rew_tk_start",
+    "rew_session_monitor", "rew_session_data", "rew_monitor_gui", "rew_api_parity",
     "rew_project_comparison", "rew_comparison_gui",
     "rew_project_time", "rew_time_gui",
-    "rew_project", "rew_source_binding", "rew_workflow", "rew_process", "rew_task_runner", "rew_user_report",
+    "rew_project", "rew_source_binding", "rew_workflow", "rew_win_group", "rew_process", "rew_task_runner", "rew_user_report",
     "rew_legacy_launcher", "rew_reference_registry", "matplotlib.backends.backend_tkagg",
     "_tkinter",
     "tkinter",

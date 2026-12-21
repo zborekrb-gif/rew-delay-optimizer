@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""REWDO v20.33 single-EXE boot.
+"""REWDO 20.36-dev5 single-EXE boot.
 
 One executable does both jobs:
   - normal GUI
@@ -148,8 +148,8 @@ def show_native_error(title: str, message: str) -> None:
 def smoke_test() -> int:
     write_startup_diag("smoke-test")
     try:
-        import tkinter as tk
-        root = tk.Tk()
+        from rew_tk_start import ApplicationRoot
+        root = ApplicationRoot()
         root.title("REWDO smoke test")
         root.withdraw()
         root.update()

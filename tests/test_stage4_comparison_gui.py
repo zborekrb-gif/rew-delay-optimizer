@@ -104,3 +104,46 @@ def test_full_domain_description_can_be_read_without_truncation(app,tmp_path):
 def test_legacy_time_window_remains_accessible(app):
     host,win,kw=app;win.open_time();host.update()
     assert host.full_window is None and host.time_window is not None
+
+@pytest.mark.parametrize('app',[1.,1.5],indirect=True)
+def test_plot_visible_after_worker(app,monkeypatch):
+    import numpy as np
+    from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
+    host,win,kw=app
+    canvases=[]
+    orig=FigureCanvasTkAgg.__init__
+    def register(self,*args,**kwargs):
+        orig(self,*args,**kwargs)
+        canvases.append(self)
+    monkeypatch.setattr(FigureCanvasTkAgg,'__init__',register)
+    test_real_worker_presents_common_result_and_main_spl(app)
+    win.close()
+    host.minsize(0,0)
+    host.geometry("1024x650")
+    host.tabs.select(2)
+    host.update()
+    host.comparison.selection_set('0')
+    host.compare_curve()
+    for _ in range(10):
+        host.update()
+        time.sleep(0.03)
+    canvas=canvases[-1]
+    assert canvas.get_tk_widget().winfo_ismapped()
+    view=host.compare_view
+    view.yview_moveto(host.compare_plot.winfo_y()/host.compare_plot.master.winfo_height())
+    host.update()
+    top=host.compare_plot.winfo_rooty()-view.winfo_rooty()
+    assert top<view.winfo_height() and top+host.compare_plot.winfo_height()>0
+    canvas.draw()
+    fig=canvas.figure
+    ax=fig.axes[0]
+    box=ax.get_window_extent()
+    w,h=canvas.get_width_height(physical=True)
+    print('canvas',w,h,'axes',box.bounds,'curves',len(ax.lines))
+    assert 0<=box.x0<box.x1<=w+1 and 0<=box.y0<box.y1<=h+1
+    assert box.width>100 and box.height>90
+    assert len(ax.lines)==2
+    c=host.compare_result['curves'][0]
+    for key,line in zip(('A','B'),ax.lines):
+        np.testing.assert_array_equal(line.get_ydata(),c[key])
+        np.testing.assert_array_equal(line.get_xdata(),c['frequency'])

@@ -1,0 +1,32 @@
+name: REWDO 20.36-dev5 - Windows x64 (jednorazowo)
+on:
+  push:
+    branches: ['build/rewdo-20.36-dev5-1e2c521-once']
+permissions:
+  contents: read
+jobs:
+  portable:
+    if: github.repository == 'zborekrb-gif/rew-delay-optimizer' && github.event.created && github.run_attempt == 1
+    runs-on: windows-2022
+    timeout-minutes: 18
+    env:
+      PYTHONUTF8: '1'
+      PIP_DISABLE_PIP_VERSION_CHECK: '1'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.12'
+          architecture: x64
+      - name: Budowa i testy EXE
+        run: python .github/scripts/windows_once.py
+      - name: Paczka testowa
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: REWDO-20.36-dev5-Windows-x64
+          path: REWDO_20_36_DEV5_EXE_WINDOWS_x64.zip
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7

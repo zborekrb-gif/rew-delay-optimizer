@@ -1,9 +1,41 @@
 """One user-facing summary. No generated listening verdicts."""
 from rew_project import active_config, result_is_current
 from rew_app_metadata import APP_VERSION
+from rew_paths import io_path
 
 
-def write_summary(path,project,result):
+def write_summary(path,project,result,technical=False,selection=""):
+    """Podsumowanie domyślne. Pełne tabele tylko przy jawnym żądaniu diagnostyki."""
+    if technical:
+        return _technical(path,project,result)
+    import os
+    import tempfile
+    from rew_presentation import NAMES, ordinary
+    path = io_path(path, reserve=30)
+    text = ordinary(project,result)
+    if selection:
+        text += "\n\n"+selection
+    # Dane użytkownika jako tekst w Markdown. Nie interpretuj odsyłaczy i HTML.
+    def literal(value):
+        return "".join(("\\"+c if c in r"\\`*_{}[]<>()#|!" else c) for c in value)
+    title = NAMES.get(result.get("task"),"Podsumowanie")
+    text = f"# {title} · REWDO {APP_VERSION}\n\n{literal(project['name'])}\n\n{literal(text)}\n"
+    if not result_is_current(project,result):
+        text += "\nWynik historyczny lub nieukończony. Nie służy do eksportu.\n"
+    fd,tmp = tempfile.mkstemp(prefix=".summary-",dir=path.parent)
+    try:
+        with os.fdopen(fd,"w",encoding="utf-8") as file:
+            file.write(text)
+            file.flush()
+            os.fsync(file.fileno())
+        os.replace(tmp,path)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+
+
+def _technical(path,project,result):
+    path=io_path(path)
     def safe(v):
         return str(v).replace("|","/").replace("\n"," ")
     c=active_config(project)
@@ -28,7 +60,7 @@ def write_summary(path,project,result):
         lines += report_lines(result)
     if result.get("candidates"):
         lines += ["","## Z obliczeń — do próby pomiarowej","","| Wariant | Sumowanie Δ L/R [dB] | 100–220 Hz Δ [dB] |","|---|---:|---:|"]
-        for candidate in result["candidates"][:2]:
+        for candidate in result["candidates"]:
             m=candidate["metrics"]
             lines.append(f"| {safe(candidate['label'])} | {m['L_sum_gain_delta_db']:+.2f} / {m['R_sum_gain_delta_db']:+.2f} | {m['body_delta_db'] if m['body_delta_db'] is not None else 'brak zakresu'} |")
         lines += ["","Nie jest to pomiar naturalności wokalu ani gwarancja lepszego brzmienia."]

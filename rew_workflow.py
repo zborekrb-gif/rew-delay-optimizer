@@ -10,6 +10,7 @@ import json
 import traceback
 from dataclasses import asdict, replace
 from pathlib import Path
+from rew_paths import io_path
 from types import SimpleNamespace
 
 import numpy as np
@@ -85,7 +86,7 @@ def import_source(path):
              "microphone": "", "preset": "", "stage": "Nieustalony",
              "range_hz": [float(record.freq[0]), float(record.freq[-1])],
              "phase_candidates": len(record.phase_candidates)})
-    source["checks"] = {"spl": True, "message": "Odczytano SPL. Potwierdź role, etap i pozycję mikrofonu."}
+    source["checks"] = {"initial_roles":{t["id"]: t["role"] for t in source["traces"]}, "spl": True, "message": "Odczytano SPL. Potwierdź role, etap i pozycję mikrofonu."}
     return source
 
 
@@ -102,6 +103,13 @@ def _source(project, stage):
         raise ValueError(f"{s['name']}: projektowanie wymaga jednej jawnie opisanej pozycji mikrofonu. Kanał L/R nie jest pozycją mikrofonu.")
     if any(t["stage"] != stage for t in used):
         raise ValueError(f"{s['name']}: pomiary mają różne etapy. Popraw przypisanie sesji.")
+    if stage=="Bazowe" and str(s.get("path","")).lower().endswith(".json"):
+        from rew_session_data import raw_issue
+        from rew_api_client import read_snapshot
+        gains = project.get("gains",{}).get("raw",{})
+        issue = raw_issue(read_snapshot(s["path"]), next(iter(positions)), [gains.get(k) for k in ("L","R")])
+        if issue:
+            raise ValueError(issue)
     return s
 
 
@@ -110,12 +118,15 @@ def check_measurements(project):
     results = []
     with bound_sources(project["sources"]):
         for source in project["sources"]:
-            result = {"source_id": source["id"], "spl": False, "phase": False}
+            result = {"source_id": source["id"], "phase_required": source["stage"]=="Bazowe", "spl": False, "phase": False}
             try:
                 if sha256(source["path"]) != source["sha256"]:
                     raise ValueError("Źródło zmieniło zawartość.")
                 records = numeric_records(source["path"])
                 result["spl"] = True
+                report = source.get("checks", {}).get("session_report", {})
+                if report.get("sha256") == source["sha256"]:
+                    result["session_report"] = report
                 if source["stage"] == "Bazowe":
                     _source(project, "Bazowe")
                     if not source["raw_confirmed"]:
@@ -202,6 +213,17 @@ def _reference_response(project, freq, raw, state, state_name):
     return _response(freq, raw, sections, s["l_sub_ms"]-s["l_main_ms"], s["r_sub_ms"]-s["r_main_ms"], state, state_name)
 
 
+class ReferenceMismatch(ValueError):
+    """Pełna precyzja kontroli. Zachowany tekst i typ błędu dla starszych klientów."""
+    def __init__(self, message, source, role, median, p90, band, limits, previous):
+        super().__init__(message)
+        phase = len(role) == 1
+        self.issue = dict(code="REFERENCE_PHASE_MISMATCH" if phase else "REFERENCE_LEVEL_MISMATCH",
+                          side=role[0], role=role, source_name=source["name"], source_id=source["id"],
+                          unit="°" if phase else "dB", median=median, p90=p90, band_hz=band,
+                          median_limit=limits[0], p90_limit=limits[1], checks=previous)
+
+
 def verify_reference(project):
     c = active_config(project)
     if not c or not c["console_confirmed"]:
@@ -244,7 +266,8 @@ def verify_reference(project):
             median,p90=float(np.median(phase_error)),float(np.percentile(phase_error,90))
             errors[side+"_relative_phase"]={"median_deg":median,"p90_deg":p90,"band_hz":[.8*c["settings"]["fc"],1.25*c["settings"]["fc"]]}
             if median>10 or p90>20:
-                raise ValueError(f"Konfiguracja nie odtwarza względnej fazy {side}: mediana {median:.1f}°, P90 {p90:.1f}° (limity 10°/20°). Sprawdź delaye i powiązanie sesji.")
+                raise ReferenceMismatch(f"Konfiguracja nie odtwarza względnej fazy {side}: mediana {median:.1f}°, P90 {p90:.1f}° (limity 10°/20°). Sprawdź delaye i powiązanie sesji.",
+                    source, side, median, p90, errors[side+"_relative_phase"]["band_hz"], (10,20), errors)
         for role, predicted in (("L main", lm), ("R main", rm), ("L sub", ls), ("R sub", rs), ("L sum", lm+ls), ("R sum", rm+rs)):
             selected = by_role.get(role, [])
             if not selected:
@@ -258,7 +281,8 @@ def verify_reference(project):
                 median, p90 = float(np.median(diff)), float(np.percentile(diff, 90))
                 errors[str(record.info.position)] = {"role": role, "median_db": median, "p90_db": p90}
                 if median > 1.0 or p90 > 2.0:
-                    raise ValueError(f"Konfiguracja nie odtwarza {role}: błąd mediany {median:.2f} dB, P90 {p90:.2f} dB (limity 1/2 dB). Sprawdź przypisanie sesji, poziom i ustawienia.")
+                    raise ReferenceMismatch(f"Konfiguracja nie odtwarza {role}: błąd mediany {median:.2f} dB, P90 {p90:.2f} dB (limity 1/2 dB). Sprawdź przypisanie sesji, poziom i ustawienia.",
+                        source, role, median, p90, [low,high], (1,2), errors)
     return {"configuration": c["key"], "fingerprint": fingerprint(project), "scope": "CONSOLE_AND_RELATIVE_SUM", "verified_at": utc_now(),
             "source_sha256": source["sha256"], "errors": errors,
             "message": "Sprawdzono zgodność odpowiedzi i sumowania z konfiguracją. Absolutne delaye pochodzą z potwierdzonego wpisu z konsoli, nie z identyfikacji hashem."}
@@ -504,7 +528,7 @@ def measured_details(project, stage, config_a, config_b):
 
 def run_task(project, out, task, args=None, emit=print):
     args = args or {}
-    out = Path(out)
+    out = io_path(out, reserve=112)
     out.mkdir(parents=True, exist_ok=True)
     emit({"type": "stage", "message": {"check":"Sprawdzanie pomiarów", "standard":"Dobór zwrotnicy i opóźnień", "custom":"Projektowanie własnej zwrotnicy", "compare":"Porównanie pomiarów", "full_compare":"Porównanie po Dirac i przygotowanie zalecenia", "time_compare":"Analiza impulsów, powtarzalności i pełnego zestawu L/R/L+R", "verify":"Sprawdzanie odniesienia", "export":"Ponowna kontrola wybranego wariantu"}.get(task, task)})
     result = {"schema": 1, "run_id": out.name, "fingerprint": fingerprint(project), "task": task, "created": utc_now(), "sources": [{"id":s["id"], "sha256":s["sha256"]} for s in project["sources"]], "candidates": []}
@@ -515,10 +539,23 @@ def run_task(project, out, task, args=None, emit=print):
             from rew_api_client import REWApiClient
             result.update(status="ok", message="Pobrano listę pomiarów.", measurements=[asdict(m) for m in REWApiClient(args["url"]).list_measurements()])
         elif task == "api_import":
-            from rew_api_client import REWApiClient, REWApiMeasurement
-            path = out / "source.rewapi.json"
-            REWApiClient(args["url"]).create_snapshot([REWApiMeasurement(**m) for m in args["measurements"]], path, include_group_delay=True, include_impulse=True)
-            result.update(status="ok", message="Pobrano pomiary z REW.", source=import_source(path), next="Przypisz role, konfiguracje i pozycje mikrofonu.")
+            from rew_session_data import import_session
+            from rew_api_client import REWApiError
+            try:
+                report=import_session(args,out,emit)
+            except REWApiError as exc:
+                raise ValueError(str(exc)) from exc
+            result["session_report"]=report
+            if report["parity"]["status"]=="FAIL":
+                raise ValueError("FAIL — różnice API i MDAT przekraczają próg. Nie dodano źródła.")
+            source=import_source(out / "source.rewapi.json")
+            source["checks"]["session_report"]=report
+            state=args.get("state")
+            if state:
+                for trace in source["traces"]:
+                    trace["microphone"]=state["microphone"]
+            result.update(status="ok",message="Pobrano pomiary z REW.",source=source,
+                          next="Przypisz role, konfiguracje i miejsca mikrofonu.")
         elif task == "check":
             result.update(status="ok", message="Kontrola zakończona. Zobacz dostępne czynności i ewentualne braki.", checks=check_measurements(project), next="Potwierdź przypisanie pomiarów i ustawienie odniesienia.")
         elif task == "verify":
@@ -546,11 +583,15 @@ def run_task(project, out, task, args=None, emit=print):
         else:
             raise ValueError("Nieznane zadanie.")
     except ValueError as exc:
+        if isinstance(exc, ReferenceMismatch):
+            result["issue"] = exc.issue
         result.update(status="needs_data", message=str(exc), next=("Wróć do wyboru pomiarów i uzupełnij wskazany brak. Brak danych czasu nie unieważnia porównania SPL."
                       if task == "time_compare" else "Uzupełnij wskazany brak w Pomiary lub Mój system."), reasons=[str(exc)])
     except Exception as exc:
         result.update(status="error", message=f"Błąd programu: {exc}", next="Zapisz szczegóły techniczne; nie używaj niekompletnego wyniku.")
         (out / "error.log").write_text(traceback.format_exc(), encoding="utf-8")
+    if task == "compare":
+        result["comparison_request"] = {key: args.get(key) for key in ("a","b","stage")}
     result = clean_result(result)
     atomic_json(out / "result.json", result)
     return result

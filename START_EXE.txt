@@ -1,0 +1,9 @@
+﻿REWDO 20.36-dev5 • GUI-B • Windows x64
+
+Rozpakuj cały ZIP do nowego folderu. Uruchom REWDO_GUI.exe.
+Zostaw folder _internal obok programu. Python jest dołączony.
+
+W zakładce Pomiary wybierz Plan sesji. Znak ✓ potwierdza zapis pomiaru.
+Używaj kopii projektu, ponieważ program zapisuje zmiany automatycznie.
+Wydania EXE i źródłowe dev5 korzystają z tego samego profilu. Zamknij poprzednią instancję przed otwarciem projektu.
+Instrukcja.md opisuje funkcje. Akapit o instalacji Pythona i pliku BAT dotyczy tylko wersji źródłowej.

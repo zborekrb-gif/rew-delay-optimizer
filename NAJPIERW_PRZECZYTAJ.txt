@@ -1,0 +1,8 @@
+﻿REWDO 20.36-dev5   |   GUI-B   |   Motyw 01   |   Windows
+Rozpakuj całość w osobnym katalogu. Uruchom START_REWDO.bat (Python 3.12 z Tk).
+Do testów używaj kopii projektu i archiwów. Bez nowych pomiarów i zmian SHD Studio.
+Projekt → Otwórz pozwala wrócić do zapisanej kopii projektu.
+Wybierz zakładkę i skorzystaj z podpowiedzi. F1 otwiera pomoc.
+Szczegóły wyjaśniają wynik, a Diagnostyka pokazuje pełne dane obliczeń.
+Instrukcję testów i powrotu do 20.36-dev4 zawiera INSTRUKCJA_v20_36_dev5.md.
+Wcześniejsze raporty w paczce dotyczą wyłącznie wersji podanych w ich nazwach.

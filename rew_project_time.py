@@ -122,6 +122,13 @@ def compare_time(project, *, source_id, stage, config_a, config_b, position, con
                 if isinstance(index, bool) or not isinstance(index, int) or not 1 <= index <= len(raw_payload.get("measurements", [])):
                     raise ValueError("Przypisanie zawiera niepoprawny indeks pomiaru.")
                 raw = raw_payload['measurements'][index - 1]
+                if "sessionMonitor" in raw_payload:
+                    from rew_session_data import check_time_record
+                    quality = check_time_record(raw)
+                    if quality["IR"] != "Pobrano z REW":
+                        raise ValueError(f'Pomiar {index}. IR — {quality["IR"]}')
+                    if raw.get("groupDelay") is not None and quality["GD"] != "Pobrano z REW":
+                        raise ValueError(f'Pomiar {index}. GD — {quality["GD"]}')
                 impulse = raw.get('impulseResponse') if isinstance(raw, dict) else None
                 if not isinstance(impulse, dict):
                     raise ValueError(f"Pomiar {index}: brak poprawnego impulsu. Pobierz pełne dane z otwartego REW.")
@@ -212,6 +219,8 @@ def compare_time(project, *, source_id, stage, config_a, config_b, position, con
     # Warnings from unselected measurements do not describe this comparison.
     # All selected data have passed the explicit checks above.
     selected_warnings = []
+    if any(item.gd_source == "pochodna fazy" for item in selected_items):
+        selected_warnings.append("Część wartości GD oszacowano z pochodnej fazy.")
     if any(not item.timing_reference.strip() for item in selected_items):
         selected_warnings.append("Część impulsów nie ma tekstowego oznaczenia referencji; zgodność metody zadeklarował użytkownik dla tego porównania.")
     if not all(state.get(k) is True for k in ("timingReferenceConsistent", "microphoneStationary")):

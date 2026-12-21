@@ -136,7 +136,10 @@ def test_worker_reports_one_identified_complete_result(tmp_path):
     assert len(list(target.iterdir()))==4
     report=(target/'CO_ZROBIC_TERAZ.md').read_text()
     assert 'Co zrobić teraz' in report and 'Powtarzalność odniesienia A' in report
-    assert p['sources'][0]['sha256'] in report
+    assert p["sources"][0]["sha256"] not in report and "P90" not in report
+    technical=json.loads((target/"DANE_I_KONTROLE.json").read_text())
+    assert technical["post_dirac"]["source_sha256"]==p["sources"][0]["sha256"]
+    assert technical["post_dirac"]["metrics"]
     assert json.loads((target/'DANE_I_KONTROLE.json').read_text())['time_analysis']['verdict']=='POTENCJALNIE LEPSZY'
 
 

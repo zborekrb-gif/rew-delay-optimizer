@@ -1,6 +1,6 @@
 # REW Delay Optimizer (REWDO)
 
-Aplikacja Python/Tkinter do pracy z pomiarami REW, integracji kolumn z subwooferami oraz porównań przed i po Dirac Live. Bieżąca baza robocza: **20.34-dev2**.
+Aplikacja Python/Tkinter do pracy z pomiarami REW, integracji kolumn z subwooferami oraz porównań przed i po Dirac Live. Wersja testowa **20.36-dev5** wprowadza [nowy widok pomiarów, monitora i planu sesji](INSTRUKCJA_v20_36_dev5.md). Zachowuje obsługę [Planu sesji](INSTRUKCJA_v20_36_dev3.md) w zakładce Pomiary.
 
 Projekt jest w trakcie porządkowania. Zachowuje wcześniejsze moduły DSP; aktualne GUI nie udostępnia jeszcze wszystkich historycznych możliwości. Wynik pomiaru, symulacja i wybór odsłuchowy mają odrębne znaczenie.
 
@@ -15,7 +15,9 @@ python -m pip install -r requirements-runtime.txt
 python REWDO_GUI_SINGLE_BOOT.py
 ```
 
-Na Linux Tcl/Tk musi być dostępny w użytej instalacji Pythona.
+Na Linuksie Tcl/Tk musi być dostępny w użytej instalacji Pythona.
+
+Wybierz **Pomiary → Odczytaj z REW → Włącz monitorowanie**. Szczegóły znajdziesz w [instrukcji monitora](INSTRUKCJA_v20_35_dev2.md).
 
 ## Przebieg pracy
 
@@ -27,7 +29,7 @@ Na Linux Tcl/Tk musi być dostępny w użytej instalacji Pythona.
 
 Pełna analiza czasu wymaga impulsów API i powtórzeń odniesienia. Brak danych nie jest pozytywną oceną. Jedna pozycja mikrofonu nie potwierdza odporności przestrzennej, a metryki nie mierzą naturalności wokalu ani jakości brzmienia.
 
-Instrukcja bieżącej wersji: [INSTRUKCJA_v20_34_dev2.md](INSTRUKCJA_v20_34_dev2.md). Historia importu i zakres danych: [docs/MIGRATION.md](docs/MIGRATION.md). Następne zadania: [docs/ROADMAP.md](docs/ROADMAP.md).
+[Historia importu i zakres danych](docs/MIGRATION.md) oraz [plan rozwoju](docs/ROADMAP.md) opisują szerszy kontekst projektu.
 
 ## Testy i budowa Windows
 
@@ -36,9 +38,9 @@ python -m pip install -r requirements-dev.txt
 python -m pytest -q tests
 ```
 
-Testy okien wymagają ekranu Tk. Trzy regresje na prywatnym MDAT są opcjonalne: można uruchomić je lokalnie, ustawiając `REWDO_PRIVATE_LEGACY_MDAT`. Sam plik nie jest publikowany. Pozostałe dane testowe są syntetyczne. Publiczny model kalibracji jest pusty i wyłączony; test dwóch stanów jednej topologii korzysta z jawnego syntetycznego przykładu.
+Testy okien wymagają ekranu Tk. Próby archiwalne wymagają wskazania kopii 90 BW48 przez `REWDO_PRIVATE_LEGACY_MDAT` i pełnego S4MAX przez `REWDO_S4MAX_MDAT`. Bez nich odpowiednie testy zostaną pominięte. Pozostałe dane testowe są syntetyczne. Publiczny model kalibracji jest pusty i wyłączony; test dwóch stanów jednej topologii korzysta z jawnego syntetycznego przykładu.
 
-Budowa na Windows: `BUILD_GUI_ONEDIR_EXE.bat`. Tworzy nowy katalog wynikowy. Import repozytorium nie oznacza odbioru EXE Windows, pomiaru sprzętowego ani odsłuchu. Nie skonfigurowano automatycznych budów ani publikacji artefaktów Actions.
+Budowa na Windows: `BUILD_GUI_ONEDIR_EXE.bat`. Tworzy nowy katalog wynikowy. Import repozytorium nie oznacza odbioru EXE Windows, pomiaru sprzętowego ani odsłuchu. Na tej gałęzi wykonanie GitHub Actions ograniczono do jednorazowej budowy dev5. Rozpakuj cały ZIP z programem i otwórz REWDO_GUI.exe.
 
 ## Dane i status
 

@@ -13,6 +13,10 @@ import base64
 import json
 import math
 import struct
+import re
+from collections import Counter
+from rew_app_metadata import APP_VERSION
+from http.client import HTTPException
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -54,14 +58,19 @@ def verify_measurement_state(state: Any) -> tuple[bool, list[str]]:
         return False, list(RAW_STATE_REQUIRED_FLAGS)
     missing = [name for name in RAW_STATE_REQUIRED_FLAGS if state.get(name) is not True]
     for gain_name in ("mainGainDb", "subGainDb"):
-        if _as_float(state.get(gain_name)) is None:
+        if isinstance(state.get(gain_name),bool) or _as_float(state.get(gain_name)) is None:
             missing.append(gain_name)
     return not missing, missing
 DEFAULT_REW_API_URL = "http://127.0.0.1:4735"
+REW_EMPTY_MAP_VERSION = "5.40 Beta 130 API 0.9.5"
 
 
 class REWApiError(RuntimeError):
     """Czytelny błąd połączenia lub odpowiedzi API REW."""
+
+
+class REWConnectionError(REWApiError):
+    """Brak połączenia, przerwa w transmisji albo przekroczenie czasu."""
 
 
 @dataclass(frozen=True)
@@ -80,6 +89,75 @@ class REWApiMeasurement:
     list_index: int = 0
     duplicate_uuid: bool = False
     raw_summary: Optional[Dict[str, Any]] = None
+
+
+@dataclass(frozen=True)
+class MeasurementList:
+    rows: list[REWApiMeasurement]
+    expected: int
+    errors: tuple[str, ...]
+
+    @property
+    def complete(self):
+        return not self.errors and len(self.rows) == self.expected
+
+    def checked(self):
+        if not self.complete:
+            detail = " ".join(self.errors[:2])
+            raise REWApiError(f"Niepełna lista REW ({len(self.rows)} z {self.expected}). {detail}")
+        return self.rows
+
+
+def stable_uuid(row):
+    raw = row.raw_summary or {}
+    real = str(_first_value(raw, "uuid", default="") or "").strip()
+    if row.duplicate_uuid or raw.get("_rewdoSyntheticUUID") or not real or real != row.uuid:
+        return None
+    return real
+
+
+def attributes(row):
+    # Sam numer wiersza REW ani numer zastępczy nie są cechami pomiaru.
+    return (row.title, row.notes, row.date, row.group_name, row.group_id,
+            row.start_freq, row.end_freq, row.sample_rate, row.rew_version)
+
+
+def _identity(row):
+    raw = row.raw_summary or {}
+    return (str(_first_value(raw, "uuid", default="") or "").strip(),
+            str(_first_value(raw, "id", default="") or "").strip(),
+            str(_first_value(raw, "title", "name", default="") or "").strip(),
+            *attributes(row)[1:])
+
+
+def validate_selection(selected, current):
+    if not selected:
+        raise REWApiError("Najpierw zaznacz pomiary.")
+    uuids = {stable_uuid(r): r for r in current if stable_uuid(r)}
+    indices = {r.list_index: r for r in current}
+    # Identyfikator "id" i numer wiersza mogą oznaczać tylko pozycję na liście.
+    def distinguishable(row):
+        return _identity(row)[2:]
+    counts = Counter(distinguishable(r) for r in current)
+    matched = []
+    used = set()
+    for before in selected:
+        key = stable_uuid(before)
+        now = uuids.get(key) if key else indices.get(before.list_index)
+        if (now is None or stable_uuid(now) != key or _identity(before) != _identity(now)
+                or before.duplicate_uuid != now.duplicate_uuid or now.list_index in used
+                or before.api_reference != now.api_reference):
+            raise REWApiError("Lista lub opis pomiaru zmieniły się. Odśwież listę i zaznacz pomiary ponownie.")
+        if not key and (counts[distinguishable(now)] != 1 or not _identity(now)[2]):
+            raise REWApiError("Nie można rozróżnić wybranych pomiarów. Sprawdź ich opisy w REW.")
+        used.add(now.list_index)
+        matched.append(now)
+    return matched
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        raise REWApiError("REW zwrócił przekierowanie. Odczyt zatrzymany.")
 
 
 def _first_value(mapping: Mapping[str, Any], *names: str, default: Any = None) -> Any:
@@ -118,7 +196,9 @@ def normalise_api_url(url: str, *, allow_remote: bool = False) -> str:
             "Dla bezpieczeństwa REWDO domyślnie łączy się tylko z lokalnym API REW "
             "(127.0.0.1 lub localhost)."
         )
-    port = parsed.port or 4735
+    if parsed.username is not None or parsed.password is not None or parsed.path not in ("", "/") or parsed.query or parsed.fragment or parsed.params:
+        raise ValueError("Podaj tylko lokalny adres i port API REW.")
+    port = parsed.port if parsed.port is not None else 4735
     if port < 1024 or port > 65535:
         raise ValueError("Port API REW musi mieścić się w zakresie 1024–65535.")
     host_for_url = f"[{host}]" if ":" in host and not host.startswith("[") else host
@@ -430,31 +510,77 @@ class REWApiClient:
         return url
 
     def get_json(self, path: str, query: Optional[Mapping[str, Any]] = None) -> Any:
+        if not re.fullmatch(r"/(?:version|doc[.]json|measurements(?:/frequency-response/smoothing-choices|/(?!command(?:/|$))[a-zA-Z0-9_-]+(?:/(?:frequency-response|group-delay|impulse-response))?)?)", path):
+            raise REWApiError("Niedozwolona ścieżka odczytu REW.")
+        base = normalise_api_url(self.base_url)
+        url = self._url(path, query).replace("http://localhost:", "http://127.0.0.1:", 1)
+        if not url.startswith(base.replace("http://localhost:", "http://127.0.0.1:") + "/"):
+            raise REWApiError("Nieprawidłowy adres odczytu.")
         request = urllib.request.Request(
-            self._url(path, query),
+            url,
             method="GET",
-            headers={"Accept": "application/json", "User-Agent": "REWDO/20.31"},
+            headers={"Accept": "application/json", "User-Agent": f"REWDO/{APP_VERSION}"},
         )
         try:
-            with urllib.request.urlopen(request, timeout=self.timeout) as response:
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
+            with opener.open(request, timeout=self.timeout) as response:
+                if response.status != 200:
+                    raise REWApiError(f"Niepełna odpowiedź HTTP {response.status}.")
                 data = response.read()
         except urllib.error.HTTPError as exc:
             try:
                 detail = exc.read().decode("utf-8", errors="replace")
             except Exception:
                 detail = ""
-            raise REWApiError(f"REW API zwróciło HTTP {exc.code}: {detail or exc.reason}") from exc
+            raise REWApiError(f"REW API zwróciło HTTP {exc.code}: {str(detail or exc.reason)[:180]}") from exc
         except urllib.error.URLError as exc:
-            raise REWApiError(
+            raise REWConnectionError(
                 "Nie można połączyć się z REW API. Uruchom REW 5.40, włącz API "
                 f"i sprawdź adres {self.base_url}. Szczegóły: {exc.reason}"
             ) from exc
         except TimeoutError as exc:
-            raise REWApiError(f"Przekroczono czas oczekiwania na REW API ({self.timeout:.0f} s).") from exc
+            raise REWConnectionError(f"Przekroczono czas oczekiwania na REW API ({self.timeout:.0f} s).") from exc
+        except (OSError, HTTPException) as exc:
+            raise REWConnectionError("Połączenie z REW zostało przerwane.") from exc
         try:
-            return json.loads(data.decode("utf-8"))
+            text = data.decode("utf-8-sig").strip()
+            if path == "/version" and re.match(r"^(?:REW\s+)?[vV]?\d+\.\d+", text):
+                return text
+            def unique(pairs):
+                result = dict(pairs)
+                if len(result) != len(pairs):
+                    raise ValueError("Powtórzone pole JSON.")
+                return result
+            def bad_number(_):
+                raise ValueError("Niepoprawna liczba JSON.")
+            return json.loads(text, object_pairs_hook=unique, parse_constant=bad_number)
         except Exception as exc:
             raise REWApiError("REW API zwróciło odpowiedź, która nie jest poprawnym JSON.") from exc
+
+    def version(self):
+        data = self.get_json("/version")
+        if isinstance(data, dict):
+            value = _first_value(data, "message", "version", "rewVersion", default="")
+            api = _first_value(data, "apiVersion", "api", default="")
+            data = f"{value} API {api}" if api and "API" not in str(value) else value
+        if not isinstance(data, str) or not re.search(r"\d+\.\d+", data) or len(data)>200:
+            raise REWApiError("Nie udało się ustalić wersji REW.")
+        return data.strip()
+
+    def check_paths(self):
+        doc = self.get_json("/doc.json")
+        paths = doc.get("paths") if isinstance(doc, dict) else None
+        if not isinstance(paths, dict):
+            raise REWApiError("Nie można potwierdzić dostępności funkcji API REW.")
+        gets = {re.sub(r"\{[^}]+\}", "{}", p) for p, spec in paths.items()
+                if isinstance(spec, dict) and "get" in spec}
+        required = {"/version", "/measurements", "/measurements/{}",
+                    "/measurements/frequency-response/smoothing-choices",
+                    "/measurements/{}/frequency-response", "/measurements/{}/group-delay",
+                    "/measurements/{}/impulse-response"}
+        missing = sorted(required - gets)
+        if missing:
+            raise REWApiError("Zmieniona wersja REW. Brakuje potwierdzenia GET " + ", ".join(missing))
 
     @staticmethod
     def _looks_like_measurement_summary(value: Any) -> bool:
@@ -493,6 +619,8 @@ class REWApiClient:
         if self._looks_like_measurement_summary(value):
             return [(1, value)]
         if isinstance(value, Mapping):
+            if not value or any(not re.fullmatch(r"[1-9]\d*", str(k)) and not self._looks_like_measurement_summary(v) for k,v in value.items()):
+                raise REWApiError("Nieznany format listy pomiarów REW.")
             entries: List[tuple[int, Any]] = []
             fallback_index = 1
             for key, item in value.items():
@@ -521,46 +649,71 @@ class REWApiClient:
                     item = nested
             if self._looks_like_measurement_summary(item):
                 summary = dict(item)
-                # Brak UUID nie może powodować niewidoczności pomiaru. Spróbuj
-                # pobrać pełny summary po indeksie, ale zachowaj dane listy przy błędzie.
-                if not str(_first_value(summary, "uuid", "id", default="") or "").strip():
-                    try:
-                        detailed = self.measurement_summary(str(list_index))
-                        if detailed:
-                            summary.update(detailed)
-                    except REWApiError:
-                        pass
+                if not str(_first_value(summary, "uuid", default="") or "").strip():
+                    detailed = self.measurement_summary(str(list_index))
+                    if not self._looks_like_measurement_summary(detailed):
+                        raise REWApiError("Brak szczegółów pomiaru.")
+                    for fields in (("title", "name"), ("date",), ("id",)):
+                        prior, after = (_first_value(d, *fields) for d in (summary, detailed))
+                        if prior is not None and after is not None and prior != after:
+                            raise REWApiError("Zmiana pomiaru w trakcie odczytu listy.")
+                    summary.update(detailed)
+                    if _first_value(detailed, "uuid"):
+                        summary["_rewdoResolvedByIndex"] = True
                 return summary
-        # Lista może zawierać same indeksy, UUID albo nazwy. Najpewniejsze jest
-        # odwołanie po bieżącym indeksie listy.
+        if item is None or isinstance(item, (bool, dict, list, float)):
+            raise REWApiError("Nieprawidłowy wpis na liście REW.")
         return self.measurement_summary(str(list_index))
 
     def list_measurements(self) -> List[REWApiMeasurement]:
+        return self.read_list().checked()
+
+    def read_list(self, cancelled=None, *, confirmed_version=None) -> MeasurementList:
         raw = self.get_json("/measurements")
+        # REW Beta 130 zwraca pustą mapę na najwyższym poziomie.
+        # Sprawdź ją przed rozpakowaniem ewentualnej koperty JSON.
+        if isinstance(raw, dict) and not raw:
+            if cancelled is not None and cancelled.is_set():
+                raise REWApiError("Odczyt zatrzymany.")
+            version = confirmed_version if confirmed_version is not None else self.version()
+            if version == REW_EMPTY_MAP_VERSION:
+                return MeasurementList([], 0, ())
+            raise REWApiError("Niepotwierdzony format pustej listy dla tej wersji REW.")
         entries = self._measurement_entries(raw)
-        parsed: List[tuple[int, Dict[str, Any], str, str, bool]] = []
-        detail_errors: List[str] = []
+        parsed = []
+        detail_errors = []
+        if sorted(i for i,_ in entries) != list(range(1, len(entries)+1)):
+            detail_errors.append("Nieciągła numeracja listy.")
+        if isinstance(raw, Mapping):
+            count = _first_value(raw, "count", "total", "totalCount")
+            if count is not None and str(count) != str(len(entries)):
+                detail_errors.append("Liczba pozycji nie odpowiada nagłówkowi.")
+            if raw.get("error") or raw.get("hasMore") or raw.get("partial") or raw.get("complete") is False:
+                detail_errors.append("REW nie potwierdził całej listy.")
         for list_index, item in entries:
+            if cancelled is not None and cancelled.is_set():
+                raise REWApiError("Odczyt zatrzymany.")
             try:
                 summary = self._normalise_measurement_summary(item, list_index)
+                if not self._looks_like_measurement_summary(summary):
+                    raise REWApiError("Brak opisu pomiaru.")
+                raw_uuid = _first_value(summary, "uuid")
+                if raw_uuid is not None and not isinstance(raw_uuid, str):
+                    raise REWApiError("Niepoprawny typ UUID.")
             except REWApiError as exc:
                 detail_errors.append(f"#{list_index}: {exc}")
                 continue
-            uuid = str(_first_value(summary, "uuid", "id", default="") or "").strip()
+            uuid = str(_first_value(summary, "uuid", default="") or "").strip()
             title = str(_first_value(summary, "title", "name", default="") or "").strip()
-            synthetic_uuid = not bool(uuid)
+            if (not uuid or uuid.isdecimal()) and not title:
+                detail_errors.append(f"#{list_index}: brak tożsamości i nazwy.")
+                continue
+            synthetic_uuid = bool(summary.get("_rewdoSyntheticUUID")) or not uuid or uuid.isdecimal() or uuid.startswith("rew-index-")
             if synthetic_uuid:
                 uuid = f"rew-index-{list_index}"
             if not title:
                 title = f"Pomiar {list_index}"
             parsed.append((list_index, summary, uuid, title, synthetic_uuid))
-
-        if entries and not parsed:
-            detail = "; ".join(detail_errors[:3])
-            raise REWApiError(
-                "REW zwrócił pozycje pomiarów, ale nie udało się odczytać ich podsumowań."
-                + (f" Szczegóły: {detail}" if detail else "")
-            )
 
         uuid_counts: Dict[str, int] = {}
         for _index, _item, uuid, _title, synthetic_uuid in parsed:
@@ -594,7 +747,7 @@ class REWApiClient:
                     raw_summary=summary,
                 )
             )
-        return result
+        return MeasurementList(result, len(entries), tuple(detail_errors))
 
     def measurement_summary(self, measurement_id: str) -> Dict[str, Any]:
         quoted = urllib.parse.quote(str(measurement_id), safe="")
@@ -682,6 +835,8 @@ class REWApiClient:
         include_group_delay: bool = False,
         include_impulse: bool = False,
         measurement_state: Optional[Mapping[str, Any]] = None,
+        monitor_version: str = "",
+        session_id: str = "",
     ) -> Path:
         """Utwórz migawkę. Domyślnie pobiera natywną oś bez wygładzania.
 
@@ -692,19 +847,15 @@ class REWApiClient:
             raise ValueError("Nie wybrano żadnych pomiarów REW do migawki.")
         from rew_mdat import infer_mdat_measurement_role  # import lokalny unika cyklu modułów
 
+        if monitor_version and self.version() != monitor_version:
+            raise REWApiError("Zmiana wersji REW. Połącz ponownie.")
+        measurements = validate_selection(measurements, self.list_measurements())
         smoothing_choice = self.resolve_no_smoothing_choice() if force_no_smoothing else None
         records: List[Dict[str, Any]] = []
         for measurement in measurements:
             reference = measurement.api_reference or measurement.uuid
-            if measurement.duplicate_uuid:
-                current = self.measurement_summary(reference)
-                current_uuid = str(_first_value(current, "uuid", "id", default="") or "")
-                current_title = str(_first_value(current, "title", "name", default="") or "")
-                if current_uuid != measurement.uuid or current_title != measurement.title:
-                    raise REWApiError(
-                        "Lista pomiarów REW zmieniła się po odświeżeniu, a wybrana pozycja ma "
-                        "powtórzony UUID. Naciśnij Połącz / odśwież i wybierz pomiary ponownie."
-                    )
+            if not stable_uuid(measurement):
+                validate_selection([measurement], self.list_measurements())
             response = self.frequency_response(reference, ppo=ppo, smoothing=smoothing_choice)
             decoded = decode_frequency_response(response)
             returned_smoothing = str(decoded.get("smoothing", "") or "")
@@ -744,6 +895,8 @@ class REWApiClient:
                 },
             }
             if include_group_delay:
+                if not stable_uuid(measurement):
+                    validate_selection([measurement], self.list_measurements())
                 try:
                     gd_payload = self.group_delay(reference, ppo=ppo, smoothing=smoothing_choice)
                     record["groupDelay"] = gd_payload
@@ -759,6 +912,8 @@ class REWApiClient:
                 except (REWApiError, ValueError) as exc:
                     record["groupDelayError"] = str(exc)
             if include_impulse:
+                if not stable_uuid(measurement):
+                    validate_selection([measurement], self.list_measurements())
                 try:
                     ir_payload = self.impulse_response(reference)
                     record["impulseResponse"] = ir_payload
@@ -778,6 +933,9 @@ class REWApiClient:
                     record["impulseResponseError"] = str(exc)
             records.append(record)
 
+        validate_selection(measurements, self.list_measurements())
+        if monitor_version and self.version() != monitor_version:
+            raise REWApiError("Wersja REW zmieniła się podczas pobierania.")
         acquisition = {
             "mode": "native_unsmoothed" if ppo is None and force_no_smoothing else "diagnostic_custom",
             "nativeAxisRequested": ppo is None,
@@ -800,6 +958,8 @@ class REWApiClient:
             "measurementState": dict(measurement_state or {}),
             "measurements": records,
         }
+        if monitor_version:
+            snapshot["sessionMonitor"] = {"schema": 1, "version": monitor_version, "app": APP_VERSION, "id": session_id}
         integrity_ok, integrity_problems = verify_snapshot_response_integrity(snapshot)
         snapshot["responseIntegrity"] = {
             "status": "PASS" if integrity_ok else "FAIL",

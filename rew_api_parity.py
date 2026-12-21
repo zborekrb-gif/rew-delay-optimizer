@@ -9,6 +9,13 @@ from typing import Any, Dict, Mapping, Sequence
 
 import numpy as np
 
+class PhaseBlocked(ValueError):
+    def __init__(self, message, status="BLOCKED", *, missing_sums=()):
+        super().__init__(message)
+        self.status = status
+        self.missing_sums = tuple(missing_sums)
+
+
 DEFAULT_LIMITS = {
     "splMedianAbsDb": 0.05,
     "splP95AbsDb": 0.20,
@@ -79,12 +86,17 @@ def compare_api_snapshot_to_mdat(snapshot_path: str | Path, mdat_path: str | Pat
     api_project = import_mdat_measurements(snapshot_path)
     mdat_project = import_mdat_measurements(mdat_path)
     if not bool(getattr(mdat_project, "phase_metrics_allowed", True)):
-        raise ValueError(
+        sides = (getattr(mdat_project, "phase_truth_diagnostics", None) or {}).get("sides", [])
+        missing = [s["side"] for s in sides if s.get("side") in ("L", "R") and s.get("sum_count") == 0]
+        raise PhaseBlocked(
             "MDAT Phase Truth Guard nie potwierdził fazy pliku offline; kontrola API–MDAT "
             "nie może porównywać przypadkowej tablicy: "
-            + str(getattr(mdat_project, "phase_truth_source", "") or "status BLOCKED")
+            + str(getattr(mdat_project, "phase_truth_source", "") or "status BLOCKED"),
+            missing_sums=missing,
         )
     result = compare_projects(api_project, mdat_project)
+    result["phase"] = mdat_project.phase_truth_status
+    result["phaseSource"] = mdat_project.phase_truth_source
     result["mdatFile"] = mdat_path.name
     result["snapshotFile"] = snapshot_path.name
     if update_snapshot:
@@ -113,4 +125,10 @@ def parity_report_markdown(result: Mapping[str, Any]) -> str:
             f"{row['phaseMedianAbsDeg']:.3f}° | {row['phaseP95AbsDeg']:.3f}° |"
         )
     lines += ["", "Progi PASS: mediana SPL ≤ 0,05 dB, P95 SPL ≤ 0,20 dB, mediana fazy ≤ 0,5°, P95 fazy ≤ 2,0°."]
+    if result.get("phase"):
+        lines += ["", "Phase Truth Guard — " + result["phase"] + ". " + result.get("phaseSource","")]
+    for item in result.get("roles", []):
+        if "points" in item:
+            lo,hi=item["rangeHz"]
+            lines.append(f'{item["role"]} · {item["points"]} pkt · {lo:.3f}–{hi:.3f} Hz · maks. SPL {item["splMaxAbsDb"]:.5g} dB · maks. fazy {item["phaseMaxAbsDeg"]:.5g}°')
     return "\n".join(lines) + "\n"

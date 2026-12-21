@@ -18,8 +18,8 @@ class ComparisonWindow(TimeAnalysisWindow):
         self.include_time=tk.BooleanVar(master=host,value=True)
         super().__init__(host,a,b,'Po Dirac')
         self.title('Pełne porównanie po Dirac — co zrobić teraz')
-        self.tabs.tab(1,text='2. Co zrobić teraz')
-        self.tabs.tab(2,text='3. Czas i szczegóły')
+        self.tabs.tab(self.overview,text='Co zrobić teraz')
+        self.tabs.tab(3,text='Dane czasu')
         first=self.counts.container.master
         for child in first.winfo_children():
             info=child.grid_info()
@@ -112,6 +112,10 @@ class ComparisonWindow(TimeAnalysisWindow):
     def input_changed(self,event=None):
         if not self.selection_vars:return super().input_changed(event)
         self.result=None
+        set_text(self.summary_text,"Po obliczeniu zobaczysz tu wynik bieżącego wyboru.")
+        prior=self.host.compare_result
+        if self.host.full_window is self and prior and prior.get("full_request") and prior["full_request"]!=self.request():
+            self.host.invalidate_comparison()
         for tree in (self.roles,self.repeatability,self.bands,self.counts):tree.delete(*tree.get_children())
         self.report_button.configure(state='disabled');self.save_button.configure(state='disabled')
         source=self.source();position=self.position_var.get()
@@ -184,7 +188,7 @@ class ComparisonWindow(TimeAnalysisWindow):
             self.data_note.configure(text=p['time_issue'] or ('Analiza czasu: '+time['verdict'] if time else 'Nie włączono analizy czasu. Dostępne SPL nie określa długości wybrzmiewania.'))
             self.report_button.configure(state='normal' if result.get('full_report_dir') else 'disabled');self.save_button.configure(state='normal')
         else:self.status.configure(text='Uzupełnij wskazany brak; nie utworzono pełnego wyniku.')
-        set_text(self.explanation,text);self.tabs.select(1)
+        set_text(self.explanation,text);self.display_overview(result)
 
     def domain_selected(self,event=None):
         selection=self.roles.selection()
@@ -192,7 +196,7 @@ class ComparisonWindow(TimeAnalysisWindow):
             set_text(self.explanation,'Co zrobić teraz:\n'+self.result.get('next','')+'\n\nWybrany obszar:\n'+self.domain_details.get(selection[0],''))
 
     def open_report(self):
-        if self.result and self.result.get('full_report_dir') and result_is_current(self.host.project,self.result):
+        if self.current() and self.result.get('full_report_dir'):
             from REWDO_GUI import folder
             folder(self.result['full_report_dir'])
 
@@ -202,5 +206,7 @@ class ComparisonWindow(TimeAnalysisWindow):
     def close(self):
         if self.host.full_window is self:self.host.full_window=None
         self.destroy()
+        if not getattr(self.host,"_rewdo_destroying",False):
+            self.host.refresh_guide()
         self.selection_vars.clear();self.confirmations.clear()
         self.source_var=None;self.position_var=None;self.include_time=None

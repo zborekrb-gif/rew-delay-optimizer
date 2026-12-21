@@ -198,8 +198,11 @@ def test_worker_writes_identified_result_and_data_failure(tmp_path):
     text = (report/'WYNIK_I_NASTEPNY_KROK.md').read_text()
     from rew_app_metadata import APP_VERSION
     assert APP_VERSION in text and 'Powtarzalność odniesienia A' in text
-    assert '125–220 Hz' in text and 'T20/RT60' in text
-    assert p['sources'][0]['sha256'] in text
+    assert "T20/RT60" not in text and p["sources"][0]["sha256"] not in text
+    proof=json.loads((tmp_path/"run/result.json").read_text())["time_analysis"]
+    assert proof["source_sha256"]==p["sources"][0]["sha256"]
+    assert all("body_125_220_db" in row and "t20_improvement_ms" in row for row in proof["roles"])
+    assert "t20_improvement_ms" in (report/"porownanie_L_R_LR.csv").read_text()
     worker_args['position'] = 'other'
     blocked = run_task(p, tmp_path/'blocked', 'time_compare', worker_args, lambda e: None)
     assert blocked['status'] == 'needs_data' and 'time_analysis' not in blocked

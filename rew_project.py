@@ -10,6 +10,7 @@ import tempfile
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
+from rew_paths import io_path
 
 SCHEMA = 1
 STEPS = ("Pomiary", "Dobór ustawień", "Porównanie i odsłuch")
@@ -42,7 +43,7 @@ def number(value, label="Wartość", *, low=None, high=None):
 def file_path(value):
     if value is None or not str(value).strip():
         raise ValueError("Wskaż plik pomiarowy.")
-    path = Path(value).expanduser().resolve()
+    path = io_path(Path(value).expanduser()).resolve()
     if not path.is_file():
         raise ValueError(f"Nie znaleziono pliku: {path}")
     return path
@@ -62,14 +63,14 @@ def digest(value):
 
 def user_dir():
     base = Path(os.environ.get("LOCALAPPDATA") or Path.home() / ".local" / "share")
-    return base / "REWDO"
+    return io_path(base / "REWDO" / "20_36_dev5", reserve=100)
 
 
 def atomic_json(path, value):
-    path = Path(path)
+    path = io_path(path, reserve=20)
     path.parent.mkdir(parents=True, exist_ok=True)
     data = json.dumps(value, ensure_ascii=False, indent=2, allow_nan=False) + "\n"
-    fd, temporary = tempfile.mkstemp(prefix=path.name + ".", suffix=".tmp", dir=path.parent)
+    fd, temporary = tempfile.mkstemp(prefix=".rw-", suffix=".tmp", dir=path.parent)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             f.write(data)
@@ -169,7 +170,14 @@ def validate_project(project):
 def save_project(path, project):
     validate_project(project)
     atomic_json(path, project)
-    atomic_json(user_dir() / "preferences.json", {"last_project": str(Path(path).resolve())})
+    prefs = user_dir() / "preferences.json"
+    target = {"last_project": str(io_path(path).resolve())}
+    try:
+        if json.loads(prefs.read_text(encoding="utf-8")) == target:
+            return
+    except (OSError, ValueError):
+        pass
+    atomic_json(prefs, target)
 
 
 def load_project(path):
@@ -189,6 +197,7 @@ def relocate(source, path):
     if sha256(candidate) != source["sha256"]:
         raise ValueError("To inny plik. Nazwa nie wystarcza — zawartość musi być identyczna.")
     source["path"] = str(candidate)
+    source["name"] = candidate.name
 
 
 def common_gains(project):

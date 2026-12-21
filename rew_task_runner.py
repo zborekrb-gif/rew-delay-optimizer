@@ -1,13 +1,16 @@
 """Internal process entry point, also used by the single EXE."""
 import json
+import os
 import sys
-from pathlib import Path
-
-from rew_workflow import run_task
+from rew_paths import io_path
 
 
 def main(argv=None):
-    request_path = Path((argv or sys.argv[1:])[0])
+    if os.name == "nt":
+        from rew_win_group import join
+        join(os.environ.pop("REWDO_CHILD_GROUP", ""))
+    from rew_workflow import run_task
+    request_path = io_path((argv or sys.argv[1:])[0])
     request = json.loads(request_path.read_text(encoding="utf-8"))
     def emit(event):
         print("REWDO_EVENT:" + json.dumps(event, ensure_ascii=False), flush=True)

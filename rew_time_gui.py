@@ -4,7 +4,8 @@ from __future__ import annotations
 import copy
 from pathlib import Path
 import tkinter as tk
-from tkinter import ttk, filedialog
+from tkinter import ttk, filedialog, messagebox
+from rew_presentation import ordinary
 
 from rew_project import fingerprint, result_is_current
 from rew_project_time import CONFIRMATIONS, ROLE_NAMES, ROLE_ORDER, result_matches, selection_counts
@@ -57,13 +58,20 @@ class TimeAnalysisWindow(tk.Toplevel):
         self.tabs = ttk.Notebook(self)
         self.tabs.grid(row=1,column=0,sticky='nsew',padx=12,pady=6)
         pages = []
-        for title in ('1. Wybór pomiarów','2. Wynik i powtarzalność','3. Dane i raport'):
+        for title in ('Wybór pomiarów','Diagnostyka','Dane źródłowe'):
             page = ttk.Frame(self.tabs,padding=10)
             page.columnconfigure(0,weight=1)
             self.tabs.add(page,text=title)
             pages.append(page)
 
         first, result_page, data_page = pages
+        self.overview=ttk.Frame(self.tabs,padding=16)
+        self.overview.columnconfigure(0,weight=1)
+        self.overview.rowconfigure(0,weight=1)
+        summary_frame,self.summary_text=readonly_text(self.overview,height=10)
+        summary_frame.grid(row=0,column=0,sticky="nsew")
+        self.tabs.insert(1,self.overview,text="Wynik")
+        self.bind("<Escape>",lambda event:self.close())
         first.rowconfigure(4,weight=1)
         selectors=ttk.Frame(first)
         selectors.grid(row=0,column=0,sticky='ew')
@@ -153,7 +161,7 @@ class TimeAnalysisWindow(tk.Toplevel):
         self.wrap_labels.append(self.status)
         self.run_button=ttk.Button(footer,text='Oblicz pełną analizę',style='Primary.TButton',command=self.run)
         self.run_button.grid(row=1,column=0,sticky='w')
-        self.report_button=ttk.Button(footer,text='Otwórz raport',command=self.open_report,state='disabled')
+        self.report_button=ttk.Button(footer,text='Pliki diagnostyczne',command=self.open_report,state='disabled')
         self.report_button.grid(row=1,column=1,padx=5)
         self.save_button=ttk.Button(footer,text='Zapisz podsumowanie',command=self.save_summary,state='disabled')
         self.save_button.grid(row=1,column=2,padx=5)
@@ -198,6 +206,7 @@ class TimeAnalysisWindow(tk.Toplevel):
 
     def input_changed(self,event=None):
         self.result=None
+        set_text(self.summary_text,'Po obliczeniu zobaczysz tu wynik bieżącego wyboru.')
         self.report_button.configure(state='disabled')
         self.save_button.configure(state='disabled')
         self.verdict.configure(text='Wybór zmieniony — uruchom analizę dla bieżących danych.')
@@ -276,7 +285,7 @@ class TimeAnalysisWindow(tk.Toplevel):
             self.status.configure(text='Wynik dotyczy wcześniejszych przypisań lub ustawień projektu. Uruchom analizę ponownie.')
             return
         args=self.request()
-        if not result_matches(result,source_id=args['source_id'],stage=self.stage,config_a=self.a,config_b=self.b,position=args['position']):
+        if result.get('time_request')!=args or not result_matches(result,source_id=args['source_id'],stage=self.stage,config_a=self.a,config_b=self.b,position=args['position']):
             self.status.configure(text='Zakończono wcześniejszy wybór pomiarów. Oblicz analizę dla bieżącego wyboru.')
             return
         self.result=result
@@ -303,19 +312,35 @@ class TimeAnalysisWindow(tk.Toplevel):
             self.report_button.configure(state='normal' if result.get('time_report_dir') else 'disabled')
             self.save_button.configure(state='normal')
         set_text(self.explanation,text)
-        self.tabs.select(1)
+        self.display_overview(result)
+
+    def display_overview(self,result):
+        set_text(self.summary_text,ordinary(self.host.project,result,True))
+        self.tabs.select(self.overview)
+
+    def current(self):
+        r=self.result
+        if not r or self.loading or r.get("status")!="ok" or not result_is_current(self.host.project,r):
+            return False
+        key="full_request" if r.get("task")=="full_compare" else "time_request"
+        return r.get(key)==self.request()
+
 
     def open_report(self):
-        if self.result and self.result.get('time_report_dir') and result_is_current(self.host.project,self.result):
+        if self.current() and self.result.get('time_report_dir'):
             from REWDO_GUI import folder
             folder(self.result['time_report_dir'])
 
     def save_summary(self):
-        if self.result:
+        if self.current():
+            previous=self.result
             from rew_user_report import write_summary
             path=filedialog.asksaveasfilename(parent=self,initialfile='REWDO_czas_i_powtarzalnosc.md',defaultextension='.md',filetypes=[('Raport','*.md')])
-            if path:
-                write_summary(Path(path),self.host.project,self.result)
+            if path and self.current() and self.result is previous:
+                try:
+                    write_summary(Path(path),self.host.project,self.result)
+                except (ValueError,OSError):
+                    messagebox.showerror("Podsumowanie","Zapis nie powiódł się. Sprawdź folder i nazwę.",parent=self)
 
     def import_from_rew(self):
         if not self.loading:
